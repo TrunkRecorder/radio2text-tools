@@ -16,7 +16,7 @@ DROP = {"audio_path", "frames_path", "audio_member", "frames_member", "shard", "
 
 
 def convert(args) -> None:
-    splits = load(args.folder, args.text, args.skip_gaps)
+    splits = load(args.folder, args.text, args.skip_gaps, args.removed)
     out = new_folder(args.out)
     first = next(iter(splits.values()))[0]
     # Only plain values, and only columns with a value somewhere in every split: `datasets` works a column's type out from

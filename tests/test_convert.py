@@ -2,6 +2,7 @@ import json
 import shlex
 import subprocess
 import sys
+import time
 
 import pytest
 from conftest import TOOLS
@@ -93,3 +94,33 @@ def test_kaldi(folder):
     assert (out / "test/text").read_text() == "sys_0000000001_10-clip_0000000003 engine fourteen uh clip 3\n"
     wav = (out / "test/wav.scp").read_text().split(" ", 1)[1].strip()
     assert wav == str((folder / "in/audio/clip_0000000003.wav").resolve())
+
+
+def test_what_was_taken_out_is_left_out(folder):
+    checked = folder / "in/removed.json"
+    good = checked.read_text()
+    # Not asked for a long time, or never.
+    for old in (json.dumps({"checked_at": (time.time() - 40 * 86400) * 1000, "clips": []}), "{}", None):
+        checked.write_text(old) if old else checked.unlink()
+        said = run("to_nemo", folder, ok=False)[1]
+        assert "r2t_download.py clean --out" in said and "--removed" in said and not (folder / "out").exists()
+    # A newer list, just as the site gives it.
+    newer = folder / "newer.json"
+    newer.write_text(json.dumps({"clips": [{"id": "clip_0000000001", "shard": "shards/audio-000001-b1.tar"}], "shards": []}))
+    for name in ("to_nemo", "to_hf", "to_kaldi", "to_whisper"):
+        out, said = run(name, folder, "--removed", str(newer))
+        assert "Left out 1 clips that have been taken out" in said
+        assert not [p for p in out.rglob("*") if "clip_0000000001" in p.name or (p.is_file() and p.suffix != ".wav" and "clip_0000000001" in p.read_text())]
+        out.rename(folder / f"{name}-done")
+    checked.write_text(good)
+    run("to_nemo", folder)
+
+
+def test_a_copy_of_a_test_clip_is_in_neither(folder):
+    manifest = folder / "in/manifest.jsonl"
+    rows = lines(manifest)
+    rows[0]["split"] = "near-test"
+    manifest.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out, said = run("to_nemo", folder)
+    assert sorted(p.name for p in out.iterdir()) == ["test.json", "train.json"] and "Left out 1 clips that may be another recording" in said
+    assert "clip_0000000001" not in (out / "train.json").read_text() + (out / "test.json").read_text()

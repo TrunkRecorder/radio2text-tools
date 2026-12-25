@@ -27,7 +27,7 @@ def resampler():
 
 def convert(args) -> None:
     resample = resampler() if args.resample else None
-    splits = load(args.folder, args.text, args.skip_gaps)
+    splits = load(args.folder, args.text, args.skip_gaps, args.removed)
     out = new_folder(args.out).resolve()
     for split, group in splits.items():
         rows = []

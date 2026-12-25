@@ -9,23 +9,16 @@ writes a list per slice (Parquet and JSONL) and registers the release. The site 
 
 It is safe to run again after stopping anywhere. What makes that so:
 
-- Stopped after a shard was uploaded, before it was registered: no clip names the shard and no release lists
-  it, so nobody can be relying on it. The next run arrives at the same number, and the site lets an unregistered
-  key be written again, so it is simply replaced.
+- Every build has an id of its own, picked at random, in the names of the shards and lists it writes. So no build ever
+  writes over another's files, whether it ran before, runs after or is running now.
+- Stopped after a shard was uploaded, before it was registered: no clip names the shard and no release lists it. The
+  next run packs its clips into another, and the site can delete the first.
 - Stopped after a shard was registered: its clips now name it, so the next run doesn't pack them.
-- 409 on upload: a shard of that number was registered after we asked which there are, so another build is running
-  or has just run. Shards are never rewritten, so we ask again which there are and where our clips are, leave out
-  any that have a shard by now, and use a later number.
-- 409 on registering: another build uploaded and registered the same number between our upload and our registering
-  it. Ours may have overwritten its file, and nothing here can tell or put that right, so the build stops and says
-  which shard to check. Our clips aren't in any shard yet: the next run packs them.
 - A clip already in another shard when we register: the site keeps the first. That's why where each clip's audio
   is gets read back from the site after packing and isn't assumed. The second copy is wasted space and no more.
-- Stopped while uploading lists: the release isn't registered until every file of it is up. Building it again
-  writes the same keys and replaces it.
-
-Two builders must not run at the same moment: both could write the same unregistered number, as above. (The GitHub workflow
-has a concurrency group for this.)
+- A clip taken out while we pack it: the site withholds the shard it's in from the start, and we pack the others again.
+- Stopped while uploading lists: the release isn't registered until every file of it is up, and until then the site
+  gives the one before, whose files are still there. (Once it's replaced, the site can delete those.)
 """
 
 from __future__ import annotations
@@ -37,6 +30,7 @@ import io
 import json
 import os
 import re
+import secrets
 import sys
 import tarfile
 import tempfile
@@ -56,7 +50,7 @@ MB = 1_000_000
 SHARD_MB = 90
 UPLOAD_LIMIT = 100 * MB
 RELEASE = re.compile(r"\d{4}\.W\d{2}(-[a-z0-9]{1,20})?")
-SHARD_KEY = re.compile(r"shards/audio-(\d{6})\.tar")
+SHARD_KEY = re.compile(r"shards/audio-(\d{6})(-[0-9a-z]+)?\.tar")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -170,8 +164,13 @@ def make_tar(files: list[tuple[str, bytes]]) -> bytes:
     return out.getvalue()
 
 
-def shard_key(number: int) -> str:
-    return f"shards/audio-{number:06d}.tar"
+def new_id() -> str:
+    """A build's own, for the names of what it writes."""
+    return secrets.token_hex(4)
+
+
+def shard_key(number: int, build_id: str) -> str:
+    return f"shards/audio-{number:06d}-{build_id}.tar"
 
 
 def next_number(keys) -> int:
@@ -197,48 +196,34 @@ def fetch_clip(site: Site, clip: dict) -> list[tuple[str, bytes]] | None:
     return files
 
 
-def pack(site: Site, clips: list[dict], limit: int, upload: bool, keep=lambda key, data: None) -> dict[str, dict]:
-    """Packs the clips that have no shard into new ones of at most `limit` bytes. Sets each one's `shard`; the shards written, by key."""
+def pack(site: Site, clips: list[dict], limit: int, upload: bool, build_id: str, keep=lambda key, data: None) -> tuple[dict[str, dict], bool]:
+    """Packs the clips that have no shard into new ones of at most `limit` bytes. Sets each one's `shard`; the shards written, by key, and whether the site withheld any."""
     waiting = [c for c in clips if not c["shard"]]
     number = next_number(site.shards())
     written: dict[str, dict] = {}
+    withheld = False
     batch: list[tuple[dict, list[tuple[str, bytes]]]] = []
 
     def close() -> None:
-        nonlocal number, batch
-        while batch:
-            key = shard_key(number)
-            data = make_tar([f for _, files in batch for f in files])
-            ids = [c["id"] for c, _ in batch]
-            if upload:
-                try:
-                    site.put(key, data)
-                except Refused as e:
-                    if e.status != 409:
-                        raise
-                    log(f"  {key} is taken: looking again at which shards there are and where these clips are")
-                    number = max(number + 1, next_number(site.shards()))
-                    where = {c["id"]: c["shard"] for c in site.clips()[0]}
-                    for c, _ in batch:
-                        c["shard"] = where.get(c["id"], "")
-                    batch = [(c, files) for c, files in batch if c["id"] in where and not c["shard"]]
-                    continue
-                try:
-                    site.ask("POST", "/build/shards", json={"key": key, "bytes": len(data), "clips": ids})
-                except Refused as e:
-                    if e.status != 409:
-                        raise
-                    raise BuildError(
-                        f"another build registered {key} while this one was writing it. This one's file may have replaced the other's: "
-                        "check that shard's clips against their checksums (r2t_download.py does). Then, with no other build running, run this again"
-                    ) from None
+        nonlocal number, batch, withheld
+        if not batch:
+            return
+        key = shard_key(number, build_id)
+        data = make_tar([f for _, files in batch for f in files])
+        ids = [c["id"] for c, _ in batch]
+        if upload:
+            site.put(key, data)
+        if upload and site.ask("POST", "/build/shards", json={"key": key, "bytes": len(data), "clips": ids}).json().get("withheld"):
+            log(f"  {key}: withheld by the site, because a clip in it was taken out meanwhile")
+            withheld = True
+        else:
             keep(key, data)
             for c, _ in batch:
                 c["shard"] = key
             written[key] = {"bytes": len(data), "clips": len(ids)}
             log(f"  {key}: {len(ids)} clips, {len(data) / MB:.1f} MB")
-            number += 1
-            batch = []
+        number += 1
+        batch = []
 
     for clip in waiting:
         files = fetch_clip(site, clip)
@@ -251,7 +236,7 @@ def pack(site: Site, clips: list[dict], limit: int, upload: bool, keep=lambda ke
             close()
         batch.append((clip, files))
     close()
-    return written
+    return written, withheld
 
 
 # ---- Rows.
@@ -319,6 +304,37 @@ def new_fields(clip: dict) -> list[str]:
 
 # ---- Slices.
 
+# The split of a clip that's neither to train on nor in the test set.
+NEAR_TEST = "near-test"
+
+
+# How much two recordings of one transmission may differ in when they began, s: recorders' clocks differ, and one may
+# have come in late.
+APART = 5
+STEP = 10
+
+
+def heard_as(row: dict) -> set[tuple]:
+    """What another recorder's copy of the same transmission would share with this clip: where it was, within `STEP` seconds."""
+    where = [("system", row["system_id"], row["talkgroup_number"])]
+    # Each contributor has a system of their own at the site; what the radio system says it is, is the same for all.
+    if row["system_wacn"] and row["system_sys_id"]:
+        where.append(("p25", row["system_wacn"], row["system_sys_id"], row["talkgroup_number"]))
+    if row["freq_hz"]:
+        where.append(("frequency", row["system_state"], row["freq_hz"]))
+    begins = (row["started_at"] or 0) / 1000
+    steps = range(int((begins - APART) // STEP), int((begins + (row["duration"] or 0) + APART) // STEP) + 1)
+    return {(*w, step) for w in where for step in steps}
+
+
+def set_copies_apart(rows: list[dict]) -> int:
+    """Marks training clips that may be another recording of what a test clip is of: a model trained on one would know the answer."""
+    test = set().union(*(heard_as(r) for r in rows if r["split"] == "test"))
+    copies = [r for r in rows if r["split"] != "test" and not test.isdisjoint(heard_as(r))]
+    for r in copies:
+        r["split"] = NEAR_TEST
+    return len(copies)
+
 
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9_.]+", "-", text.lower()).strip("-.")
@@ -331,7 +347,7 @@ def title(what: str) -> str:
 
 def slices_of(rows: list[dict]) -> dict[str, tuple[str, list[dict]]]:
     """name: (title, rows). Only `all` and `test` have test clips: the rest are for training, and mustn't leak them."""
-    train = [r for r in rows if r["split"] != "test"]
+    train = [r for r in rows if r["split"] not in ("test", NEAR_TEST)]
     out = {
         "all": ("Everything, test clips included", rows),
         "train": (title("Training: everything"), train),
@@ -407,13 +423,14 @@ def shard_list(rows: list[dict], sizes: dict[str, dict]) -> list[dict]:
     return [{"key": key, "clips": n, "bytes": sizes[key]["bytes"]} for key, n in sorted(counts.items())]
 
 
-def build(site: Site, release: str, note: str = "", dry_run: bool = False, out: Path | None = None, shard_mb: float = SHARD_MB) -> dict:
+def build(site: Site, release: str, note: str = "", dry_run: bool = False, out: Path | None = None, shard_mb: float = SHARD_MB, build_id: str = "") -> dict:
     """Builds and registers a release; what its release.json says."""
     if not RELEASE.fullmatch(release):
         raise BuildError(f'"{release}" isn\'t a release: a year and week, as 2026.W52 or 2026.W52-rc1')
     if not 0 < shard_mb * MB <= UPLOAD_LIMIT:
         raise BuildError(f"--shard-mb: more than 0 and at most {UPLOAD_LIMIT // MB}")
 
+    build_id = build_id or new_id()
     log("Reading the settled clips")
     clips, rules_version = site.clips()
     if not clips:
@@ -426,15 +443,22 @@ def build(site: Site, release: str, note: str = "", dry_run: bool = False, out: 
     written: dict[str, dict] = {}
     if dry_run and not out:
         # What a shard comes to is only known once its audio is read.
-        log(f"Would pack {len(unpacked)} clips ({sum(c['duration'] for c in unpacked) / 60:.1f} minutes) into shards from {shard_key(next_number(site.shards()))}")
+        log(f"Would pack {len(unpacked)} clips ({sum(c['duration'] for c in unpacked) / 60:.1f} minutes) into shards from {shard_key(next_number(site.shards()), build_id)}")
     elif unpacked:
         log("Packing audio")
-        written = pack(site, clips, int(shard_mb * MB), upload=not dry_run, keep=(lambda key, data: store(out, key, data)) if out else lambda key, data: None)
-        if not dry_run:
-            # The site has the last word on where each clip's audio is, and on whether it's still to be released.
-            where = {c["id"]: c["shard"] for c in site.clips()[0]}
-            for c in clips:
-                c["shard"] = where.get(c["id"], "")
+        listed = clips
+        for _ in range(3):
+            more, withheld = pack(site, clips, int(shard_mb * MB), not dry_run, build_id, (lambda key, data: store(out, key, data)) if out else lambda key, data: None)
+            written.update(more)
+            if not dry_run:
+                # The site has the last word on where each clip's audio is, and on whether it's still to be released.
+                where = {c["id"]: c["shard"] for c in site.clips()[0]}
+                for c in listed:
+                    c["shard"] = where.get(c["id"], "")
+                clips = [c for c in listed if c["id"] in where]
+            if not withheld:
+                break
+        clips = listed
         # Those without a shard now were left out of one, or withdrawn while we worked.
         missing = [c["id"] for c in clips if not c["shard"]]
         clips = [c for c in clips if c["shard"]]
@@ -444,13 +468,15 @@ def build(site: Site, release: str, note: str = "", dry_run: bool = False, out: 
             raise BuildError("no clip's audio could be packed: nothing to release")
 
     rows = [row_of(c) for c in clips]
+    if copies := set_copies_apart(rows):
+        log(f"{copies} clips may be another recording of what a test clip is of: not in the slices for training (split {NEAR_TEST})")
     with tempfile.TemporaryDirectory() as temp:
         root = out or Path(temp)
         slices = []
         for name, (heading, members) in slices_of(rows).items():
             files = []
             for ext, data in (("parquet", parquet_bytes(members, release, rules_version)), ("jsonl.gz", jsonl_bytes(members))):
-                key = f"releases/{release}/{name}.{ext}"
+                key = f"releases/{release}/{build_id}/{name}.{ext}"
                 if len(data) > UPLOAD_LIMIT:
                     raise BuildError(f"{key} is {len(data) / MB:.0f} MB, more than can be uploaded in one request: lists have to be split from here on")
                 store(root, key, data)
@@ -474,9 +500,12 @@ def build(site: Site, release: str, note: str = "", dry_run: bool = False, out: 
             log(f"Dry run: {len(slices)} slices of {release}, nothing uploaded")
             return about
         log(f"Uploading {2 * len(slices) + 1} files")
-        for key in [f["key"] for s in slices for f in s["files"]] + [about_key]:
+        for key in [f["key"] for s in slices for f in s["files"]]:
             site.put(key, (root / key).read_bytes())
-    site.ask("POST", "/build/releases", json={"release": release, "note": note, "rules_version": rules_version, "slices": slices})
+        shards = [s["key"] for s in about["shards"]]
+        site.ask("POST", "/build/releases", json={"release": release, "note": note, "rules_version": rules_version, "slices": slices, "shards": shards})
+        # Last, because its name is the same each time: it says what's registered.
+        site.put(about_key, (root / about_key).read_bytes())
     log(f"Released {release}: {len(rows)} clips in {len(slices)} slices")
     return about
 

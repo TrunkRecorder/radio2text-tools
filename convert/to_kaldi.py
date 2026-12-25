@@ -22,7 +22,7 @@ def speaker(row: dict) -> str:
 
 
 def convert(args) -> None:
-    splits = load(args.folder, args.text, args.skip_gaps)
+    splits = load(args.folder, args.text, args.skip_gaps, args.removed)
     out = new_folder(args.out)
     for split, group in splits.items():
         wav, text, utt2spk, spk2utt = [], [], [], {}

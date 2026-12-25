@@ -5,6 +5,7 @@
     python r2t_download.py list
     python r2t_download.py get --release 2026.W52 --slice train --out radio \
         --filter 'audio_type == "digital" and snr >= 20 and system_state in ("VA", "MD")'
+    python r2t_download.py clean --out radio    # now and then: deletes what's been taken out of the dataset since
 
 or, from Python:
 
@@ -12,7 +13,8 @@ or, from Python:
     rows = fetch("2026.W52", "train", "radio", filter='snr >= 20', limit=100)
 
 Makes <out>/manifest.jsonl, a line per clip with every column and `audio_path` (relative to <out>), and <out>/audio/.
-A download that stops goes on from where it was when it's run again.
+A download that stops goes on from where it was when it's run again. <out>/removed.json says which clips had been taken
+out of the dataset when that was last asked; convert/ won't use a folder where that's long ago.
 """
 
 from __future__ import annotations
@@ -39,6 +41,10 @@ RELEASE = re.compile(r"\d{4}\.W\d{2}(-[a-z0-9]{1,20})?")
 
 class R2TError(Exception):
     """Something that stops the download, said in words."""
+
+
+class Gone(R2TError):
+    """The site gave it once, and doesn't any more (410): there's no use asking again."""
 
 
 class FilterError(R2TError):
@@ -209,6 +215,8 @@ class Client:
             why = str(r.json().get("error"))
         except (ValueError, AttributeError):
             why = r.reason
+        if r.status_code == 410:
+            raise Gone(why)
         if r.status_code in (401, 403):
             raise R2TError(NO_ACCESS.format(status=r.status_code, why=why, url=self.url))
         raise R2TError(f"{what}: {r.status_code} {why}")
@@ -239,13 +247,23 @@ class Client:
         return self.json("/datasets")["releases"]
 
     def slices(self, release: str) -> list[dict]:
+        """A release's slices. (One that's been withdrawn has them still, but not their files.)"""
         if not RELEASE.fullmatch(release):
             raise R2TError(f'"{release}" isn\'t a release: they\'re named as 2026.W52')
-        return self.json(f"/datasets/{release}")["slices"]
+        about = self.json(f"/datasets/{release}")
+        if about.get("withdrawn"):
+            raise Gone("a clip in it was taken out of the dataset")
+        return about["slices"]
 
-    def removed(self) -> set[str]:
-        """Clips taken out of the dataset since they were released."""
-        return {c["id"] for c in self.json("/datasets/removed")["clips"]}
+    def newest(self) -> str:
+        """The newest release that can be had."""
+        releases = [r["release"] for r in self.releases() if not r.get("withdrawn")]
+        if not releases:
+            raise R2TError("there are no releases to download now")
+        return releases[0]
+
+    def removed(self) -> Removed:
+        return Removed(self.json("/datasets/removed"))
 
     def download(self, key: str, dest: Path, size: int | None = None, resume: bool = True) -> None:
         """A file of a release to `dest`, by way of `dest`.part, from which it goes on if it was stopped."""
@@ -256,6 +274,7 @@ class Client:
         if not resume:
             part.unlink(missing_ok=True)
         tried = 0
+        most = part.stat().st_size if part.exists() else 0
         while True:
             tried += 1
             have = part.stat().st_size if part.exists() else 0
@@ -287,7 +306,8 @@ class Client:
                         with part.open("ab" if more else "wb") as f:
                             for chunk in r.iter_content(CHUNK):
                                 f.write(chunk)
-                                tried = 1  # It's moving: only tries that bring nothing count.
+                                if f.tell() > most:
+                                    most, tried = f.tell(), 1  # It's moving: only tries that bring nothing new count.
                 got = part.stat().st_size
                 if total is not None and got > total:
                     part.unlink()
@@ -298,6 +318,58 @@ class Client:
                 return
             except requests.RequestException as e:
                 self._again(tried, key, e)
+
+
+# ---- What's been taken out of the dataset. All that's known here of how the site says so is in this part, Gone and
+# Client.slices.
+
+
+class Removed:
+    """What the site says has been taken out since it was released: clips, and the shards withheld because they held one."""
+
+    def __init__(self, said: dict):
+        self.clips = {c["id"] for c in said["clips"]}
+        # Shards not to be kept, by file name. (A shard a clip came out of, whether or not the site says it's withheld.)
+        self.shards = {Path(key).name for key in [*said.get("shards", []), *(c["shard"] for c in said["clips"] if c.get("shard"))]}
+        self.withheld = set(said.get("shards", []))
+
+    def clean(self, out: Path) -> None:
+        """Deletes what's in a downloaded folder of what was taken out, and notes there when that was."""
+        held = [p for p in (out / "audio").glob("clip_*") if p.name.split(".")[0] in self.clips]
+        held += [p for p in (out / "shards").glob("*") if p.name.removesuffix(".part") in self.shards]
+        for p in held:
+            p.unlink()
+        if held:
+            log(f"Deleted from {out}, having been taken out of the dataset: {', '.join(sorted(p.name for p in held))}")
+        manifest = out / "manifest.jsonl"
+        if manifest.exists():
+            with manifest.open(encoding="utf-8") as f:
+                lines = list(f)
+            kept = [line for line in lines if json.loads(line)["id"] not in self.clips]
+            if len(kept) < len(lines):
+                write(manifest, "".join(kept))
+                log(f"{len(lines) - len(kept)} clips taken out of {manifest}. Make anything you converted from it again")
+
+    def note(self, out: Path) -> None:
+        write(out / "removed.json", json.dumps({"checked_at": int(time.time() * 1000), "clips": [{"id": id} for id in sorted(self.clips)]}) + "\n")
+
+
+def write(path: Path, text: str) -> None:
+    """Whole, or not at all."""
+    temp = path.with_name(path.name + ".part")
+    temp.write_text(text, encoding="utf-8")
+    temp.replace(path)
+
+
+def clean(out: str | Path, *, url: str | None = None, client: Client | None = None) -> None:
+    """Brings a downloaded folder up to date with what's been taken out of the dataset. Needs no token."""
+    out = Path(out)
+    if not (out / "manifest.jsonl").exists():
+        raise R2TError(f"there's no {out / 'manifest.jsonl'}: give the folder that get made")
+    removed = (client or Client(url)).removed()
+    removed.clean(out)
+    removed.note(out)
+    log(f"{out} has nothing that's been taken out of the dataset")
 
 
 # ---- Getting a slice.
@@ -315,6 +387,11 @@ def read_list(path: Path) -> tuple[list[dict], list[str]]:
     with gzip.open(path, "rt", encoding="utf-8") as f:
         rows = [json.loads(line) for line in f]
     return rows, list(rows[0]) if rows else []
+
+
+def _is(path: Path, sha: str | None) -> bool:
+    """Whether a file is there, and is what its checksum says if there is one."""
+    return path.exists() and (not sha or hashlib.sha256(path.read_bytes()).hexdigest() == sha)
 
 
 def _extract(tar_path: Path, wanted: dict[str, str | None], folder: Path) -> None:
@@ -356,11 +433,28 @@ def fetch(
         raise R2TError("format: parquet or jsonl")
     client = client or Client(url, token)
     out = Path(out)
+    # Someone asked for these to be taken out, and copies made before still have them. There's no way round this on
+    # purpose, and if the site can't say which they are, nothing is downloaded.
+    removed = client.removed()
+    if out.is_dir():
+        removed.clean(out)
+        if (out / "manifest.jsonl").exists():
+            removed.note(out)
     if release == "latest":
-        newest = client.releases()
-        if not newest:
-            raise R2TError("there are no releases yet")
-        release = newest[0]["release"]
+        release = client.newest()
+    made: list[Path] = []  # What this run put there.
+    try:
+        return _get(client, removed, release, slice, out, made, wanted, format, audio, limit, keep_shards)
+    except Gone as e:
+        for p in made:
+            p.unlink(missing_ok=True)
+        for folder in (out / "audio", out / "shards", out):
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        raise Gone(f"{release} was withdrawn: use a newer one (r2t_download.py list says which there are). The site says: {e}") from None
+
+
+def _get(client: Client, removed: Removed, release: str, slice: str, out: Path, made: list[Path], wanted: Filter | None, format: str, audio: bool, limit: int | None, keep_shards: bool) -> list[dict]:
     slices = client.slices(release)
     chosen = next((s for s in slices if s["slice"] == slice), None)
     if not chosen:
@@ -370,16 +464,17 @@ def fetch(
         raise R2TError(f"{release} {slice} has no {format} list")
 
     log(f"{release} {slice}: {chosen['clips']} clips, {chosen['seconds'] / 3600:.2f} hours")
-    ext = "parquet" if format == "parquet" else "jsonl.gz"
-    path = out / f"{release}.{slice}.{ext}"
-    # A list isn't gone on with: building a release again replaces it. (A shard never changes.)
-    client.download(file["key"], path, file["bytes"] or None, resume=False)
-    rows, columns = read_list(path)
-    # Someone asked for these to be taken out, and a release already made still lists them. There's no way round this on
-    # purpose, and if the site can't say which they are, nothing is downloaded.
-    gone = client.removed()
+    path = out / f"{release}.{slice}.{'parquet' if format == 'parquet' else 'jsonl.gz'}"
+    try:
+        # A list isn't gone on with: building a release again replaces it. (A shard never changes.)
+        client.download(file["key"], path, file["bytes"] or None, resume=False)
+        rows, columns = read_list(path)
+    finally:
+        # Never left there, however this ends: it may have clips that were taken out. The manifest has the rest of it.
+        for p in (path, path.with_name(path.name + ".part")):
+            p.unlink(missing_ok=True)
     listed = len(rows)
-    rows = [r for r in rows if r["id"] not in gone]
+    rows = [r for r in rows if r["id"] not in removed.clips]
     if listed > len(rows):
         log(f"{listed - len(rows)} clips have been taken out of the dataset since this release: left out")
     if wanted and columns:
@@ -390,42 +485,52 @@ def fetch(
         rows = rows[: max(0, limit)]
 
     if audio:
-        folder = out / "audio"
-        folder.mkdir(parents=True, exist_ok=True)
-        need: dict[str, dict[str, str | None]] = {}
-        for r in rows:
-            names = [r["audio_member"]] + ([r["frames_member"]] if r["frames_member"] else [])
-            if not all(NAME.fullmatch(n) for n in [Path(r["shard"]).name, *names]):
-                raise R2TError(f"{r['id']}: its list doesn't say where its audio is")
-            sha = r["sha256"] if re.fullmatch(r"[0-9a-f]{64}", r["sha256"] or "") else None
-            for n in names:
-                # A clip's audio never changes, so what's there already is it.
-                if not (folder / n).exists():
-                    need.setdefault(r["shard"], {})[n] = sha if n == r["audio_member"] else None
-        for i, (key, names) in enumerate(sorted(need.items()), 1):
-            shard = out / "shards" / Path(key).name
-            log(f"Shard {i} of {len(need)}: {shard.name}, for {len(names)} files")
-            if not shard.exists():
-                client.download(key, shard)
-            _extract(shard, names, folder)
-            if not keep_shards:
-                shard.unlink()
-        if not keep_shards and (out / "shards").is_dir() and not any((out / "shards").iterdir()):
-            (out / "shards").rmdir()
+        _get_audio(client, removed, rows, out, made, keep_shards)
     for r in rows:
         r["audio_path"] = f"audio/{r['audio_member']}" if audio else None
         r["frames_path"] = f"audio/{r['frames_member']}" if audio and r["frames_member"] else None
-    temp = out / "manifest.jsonl.part"
-    with temp.open("w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    temp.replace(out / "manifest.jsonl")
-    # The manifest has all of it, without the clips taken out since, which the list still has.
-    path.unlink()
-    if held := sorted(p.name for p in (out / "audio").glob("clip_*") if p.name.split(".")[0] in gone):
-        log(f"Delete these from {out / 'audio'}: they were downloaded earlier, and have been taken out of the dataset since: {', '.join(held)}")
+    write(out / "manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    removed.note(out)
     log(f"{len(rows)} clips, {sum(r['duration'] for r in rows) / 3600:.2f} hours: {out / 'manifest.jsonl'}")
     return rows
+
+
+def _get_audio(client: Client, removed: Removed, rows: list[dict], out: Path, made: list[Path], keep_shards: bool) -> None:
+    """The audio and frames of `rows` that aren't in `out` yet, or aren't whole."""
+    folder = out / "audio"
+    folder.mkdir(parents=True, exist_ok=True)
+    need: dict[str, dict[str, str | None]] = {}
+    for r in rows:
+        names = [r["audio_member"]] + ([r["frames_member"]] if r["frames_member"] else [])
+        if not all(NAME.fullmatch(n) for n in [Path(r["shard"]).name, *names]):
+            raise R2TError(f"{r['id']}: its list doesn't say where its audio is")
+        sha = r["sha256"] if re.fullmatch(r"[0-9a-f]{64}", r["sha256"] or "") else None
+        for n in names:
+            check = sha if n == r["audio_member"] else None
+            if not _is(folder / n, check):
+                need.setdefault(r["shard"], {})[n] = check
+    if gone := sorted(removed.withheld & set(need)):
+        raise Gone(f"{gone[0]} is withheld, because a clip in it was taken out")
+    for i, (key, names) in enumerate(sorted(need.items()), 1):
+        shard = out / "shards" / Path(key).name
+        part = shard.with_name(shard.name + ".part")
+        log(f"Shard {i} of {len(need)}: {shard.name}, for {len(names)} files")
+        # One that was there already was kept by whoever put it there, and stays.
+        ours = not shard.exists()
+        done = False
+        made += [p for p in ([shard, part] if ours else []) + [folder / n for n in names] if not p.exists()]
+        try:
+            if ours:
+                client.download(key, shard)
+            _extract(shard, names, folder)
+            done = True
+        finally:
+            # One with a clip that was taken out isn't kept for later, nor to go on from.
+            if ours and shard.name in removed.shards or (ours and done and not keep_shards):
+                shard.unlink(missing_ok=True)
+                part.unlink(missing_ok=True)
+    if (out / "shards").is_dir() and not any((out / "shards").iterdir()):
+        (out / "shards").rmdir()
 
 
 def show(client: Client, release: str | None) -> None:
@@ -434,9 +539,10 @@ def show(client: Client, release: str | None) -> None:
         print("There are no releases yet")
     if release:
         releases = [r for r in releases if r["release"] == release] or [{"release": release, "note": ""}]
-        releases[0]["slices"] = client.slices(release)
+        if not releases[0].get("withdrawn"):
+            releases[0]["slices"] = client.slices(release)
     for i, r in enumerate(releases):
-        print(f"{r['release']}{'  ' + r['note'] if r['note'] else ''}")
+        print(f"{r['release']}{'  (withdrawn: use a newer one)' if r.get('withdrawn') else ''}{'  ' + r['note'] if r['note'] else ''}")
         for s in r["slices"]:
             print(f"  {s['slice']:<24} {s['clips']:>8} clips {s['seconds'] / 3600:>8.2f} h  {s['title']}")
         if i == 0 and len(releases) > 1:
@@ -459,12 +565,16 @@ def main(argv: list[str] | None = None) -> int:
     get.add_argument("--filter", help="""only the clips this fits, as: audio_type == "digital" and snr >= 20 and system_state in ("VA", "MD")""")
     get.add_argument("--limit", type=int, help="at most this many clips")
     get.add_argument("--no-audio", action="store_true", help="only the list and the manifest")
-    get.add_argument("--keep-shards", action="store_true", help="keep the tar files, for getting more out of them later. They may hold clips that have been taken out since: don't use those")
+    get.add_argument("--keep-shards", action="store_true", help="keep the tar files, for getting more out of them later (but not one a clip has been taken out of)")
+    tidy = sub.add_parser("clean", parents=[common], help="delete what's been taken out of the dataset from a downloaded folder (needs no token)")
+    tidy.add_argument("--out", required=True, type=Path, help="the folder that get made")
     a = p.parse_args(argv)
     try:
         client = Client(a.url, a.token)
         if a.command == "list":
             show(client, a.release)
+        elif a.command == "clean":
+            clean(a.out, client=client)
         else:
             fetch(a.release, a.slice, a.out, filter=a.filter, format=a.format, audio=not a.no_audio, limit=a.limit, keep_shards=a.keep_shards, client=client)
     except (R2TError, OSError, tarfile.TarError) as e:

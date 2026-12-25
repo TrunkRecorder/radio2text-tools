@@ -9,7 +9,7 @@ from _common import load, new_folder, parser, run, write_jsonl
 
 
 def convert(args) -> None:
-    splits = load(args.folder, args.text, args.skip_gaps)
+    splits = load(args.folder, args.text, args.skip_gaps, args.removed)
     out = new_folder(args.out)
     for split, group in splits.items():
         write_jsonl(out / f"{split}.json", [{"audio_filepath": str(r["path"]), "duration": r["duration"], "text": r["text"]} for r in group])

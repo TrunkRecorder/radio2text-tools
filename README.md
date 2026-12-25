@@ -54,13 +54,22 @@ rows = fetch("2026.W52", "train", "radio", filter="snr >= 20", limit=100)
 ### Clips that were taken out
 
 Anyone can ask for a clip to be taken out of the dataset. New releases don't have it, but one made earlier still lists
-it, and its audio is still in the tar file it was packed in. So every download asks the site which clips those are
-(`GET /api/v1/datasets/removed`, open to anyone), leaves them out of the manifest and the audio, and says how many. The
-same release can therefore come to a few clips fewer later on. There's no option to keep them.
+it, so the site withdraws that release: it can't be downloaded any more, and `get` says to use a newer one (and leaves
+nothing behind). The other clips are in the next release. There's no option to keep what was taken out.
 
-For what you downloaded before, run the same `get` again now and then: the manifest is made without them, and the audio
-files to delete are named. Do the same for anything you made from it (`convert/`), and for tar files kept with
-`--keep-shards`.
+You agreed to delete your copies too. Now and then, and before you train, run
+
+```bash
+python r2t_download.py clean --out radio
+```
+
+It asks the site what's been taken out (`GET /api/v1/datasets/removed`, open to anyone: no token needed) and **deletes**
+those clips from `audio/`, from `manifest.jsonl` and any tar file kept with `--keep-shards` that held one, and says which.
+Every `get` into the folder does the same first. When it was last asked is kept in `removed.json`.
+
+`convert/` leaves out what `removed.json` lists, and stops if it's missing or over 30 days old: run `clean`, or if the
+folder is somewhere without a network, bring it a new list with `--removed FILE` (the answer to that `GET`, saved). What
+you already made with `convert/` has to be made again.
 
 ### Slices
 
@@ -68,6 +77,10 @@ files to delete are named. Do the same for anything you made from it (`convert/`
 to train on: `train`, `analog`, `digital`, `voice-p25` (a voice mode), `state-va`, `system-<id>`, `domain-fire` (a
 service) and `has-frames` (with the vocoder's frames). To measure on part of the test set, filter it:
 `--slice test --filter 'system_state == "VA"'`.
+
+Two recorders can hear the same transmission. A clip that may be another recording of what a test clip is of (the same
+talkgroup or frequency, at the same time) is only in `all`, with the split `near-test`, and `convert/` leaves it out: a
+model trained on it would have heard the answer.
 
 ### Filters
 
@@ -84,7 +97,7 @@ A column compared with a value, joined by `and`, `or`, `not` and parentheses.
 
 | | |
 |---|---|
-| `id`, `split` | The clip, and `train` or `test` |
+| `id`, `split` | The clip, and `train`, `test` or `near-test` (see Slices) |
 | `text_spoken` | Every word as said: `engine fourteen uh respond to benning road`. A stretch nobody could make out is `<unintelligible>`, and a cut-off word ends in `-` |
 | `text_written` | As it would be written: `Engine 14 respond to Benning Road` |
 | `text_normalized` | For scoring: spoken, without fillers, gaps and cut-off words |
@@ -146,11 +159,14 @@ This registers the release, and the shards its clips are in, in the server's dat
 `.data/radio2text.db`): try it on a copy.
 
 - **If it fails, run it again.** The top of `build_release.py` says what happens after stopping at each point.
-  Building a release again replaces its lists; shards are never written again.
-- **Never run two at once**: they could write the same shard. If it happens, the one that notices stops and names
-  the shard to check.
+  Every build writes files of its own (its random id is in their names), so nothing is ever written over: a release
+  built again replaces the one before only once all of it is there.
+- Don't run two at once. Nothing breaks, but both pack the same clips.
+- When a packed clip is taken out, the site withholds its shard and withdraws the releases that used it. The next build
+  packs the shard's other clips again.
 - Files go through the site in one request each, so none may be over 100 MB. The builder stops if a list is.
-- `releases/<release>/release.json` has the slices, their counts and the shards, with their sizes.
+- `releases/<release>/release.json` has the slices, their files and counts, and the shards, with their sizes. The lists
+  are under `releases/<release>/<build id>/`.
 
 It runs weekly from `.github/workflows/build-release.yml`, which needs the repository secrets `R2T_BUILD_TOKEN` and
 `R2T_URL`. Its weekly run does nothing until the repository variable `BUILD_WEEKLY` is `true`. As a container:
@@ -159,6 +175,9 @@ It runs weekly from `.github/workflows/build-release.yml`, which needs the repos
 docker build -t radio2text-builder .
 docker run --rm -e R2T_BUILD_TOKEN -e R2T_URL radio2text-builder --dry-run
 ```
+
+Both install `requirements.lock`: `requirements.txt` with every version and checksum fixed, because they hold the
+site's secret. The top of the file says how to bring it up to date.
 
 ## Tests
 
