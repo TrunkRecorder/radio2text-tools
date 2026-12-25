@@ -1,4 +1,5 @@
 # Builds the week's release of the dataset (build_release.py).
+# The weekly run needs the repository variable BUILD_WEEKLY set to "true".
 # Secrets: R2T_BUILD_TOKEN (the site's BUILD_TOKEN) and R2T_URL (the site; the builder's default if it isn't set).
 name: Build release
 
@@ -29,6 +30,8 @@ concurrency:
 
 jobs:
   build:
+    # The weekly run waits until the site is up: set the repository variable BUILD_WEEKLY to "true" then.
+    if: github.event_name != 'schedule' || vars.BUILD_WEEKLY == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:

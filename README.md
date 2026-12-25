@@ -153,7 +153,7 @@ This registers the release, and the shards its clips are in, in the server's dat
 - `releases/<release>/release.json` has the slices, their counts and the shards, with their sizes.
 
 It runs weekly from `.github/workflows/build-release.yml`, which needs the repository secrets `R2T_BUILD_TOKEN` and
-`R2T_URL`. As a container:
+`R2T_URL`. Its weekly run does nothing until the repository variable `BUILD_WEEKLY` is `true`. As a container:
 
 ```bash
 docker build -t radio2text-builder .
