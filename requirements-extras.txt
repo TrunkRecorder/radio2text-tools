@@ -1,0 +1,7 @@
+# Only for convert/to_whisper.py --resample.
+soundfile>=0.12
+soxr>=0.3.7
+# Only for loading what convert/to_hf.py makes.
+datasets[audio]>=4.0
+# Only for the tests.
+pytest>=8.0
