@@ -88,7 +88,7 @@ class FakeSite:
         if frames:
             self.frames[id] = f"frames of {id}".encode()
         clip = {
-            "id": id, "sha256": hashlib.sha256(self.audio[id]).hexdigest(), "site": "site_0000000001", "split": "train", "shard": "",
+            "id": id, "sha256": hashlib.sha256(self.audio[id]).hexdigest(), "instance": "inst_0000000001", "split": "train", "shard": "",
             "audio_format": "wav", "has_frames": frames, "text_spoken": f"engine fourteen uh clip {n}", "text_written": f"Engine 14 clip {n}",
             "text_normalized": f"engine fourteen clip {n}", "tokens": [{"s": "engine"}, {"s": "fourteen", "w": "14", "k": "num", "t0": 1, "t1": 1.5}, {"s": "uh", "k": "filler", "unsure": 1}],
             "labels": 2, "agreement": "agreed", "settled_at": 20, "started_at": n * 3_600_000, "duration": seconds, "freq_hz": 851012500, "audio_type": "digital", "voice_mode": "p25",

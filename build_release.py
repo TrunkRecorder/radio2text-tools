@@ -260,7 +260,7 @@ PLAIN = [
     ("started_at", pa.int64()), ("freq_hz", pa.int64()), ("audio_type", pa.string()), ("voice_mode", pa.string()),
     ("signal", pa.float64()), ("noise", pa.float64()), ("snr", pa.float64()), ("clean_voice_pct", pa.float64()),
     ("error_count", pa.int64()), ("frames", pa.int64()), ("bad_frames", pa.int64()), ("loudness_leveled", pa.bool_()),
-    ("site", pa.string()), ("sha256", pa.string()), ("audio_format", pa.string()), ("has_frames", pa.bool_()),
+    ("instance", pa.string()), ("sha256", pa.string()), ("audio_format", pa.string()), ("has_frames", pa.bool_()),
 ]  # fmt: skip
 # {"system": {"id": …}} becomes system_id, and so on.
 NESTED = {
@@ -290,6 +290,8 @@ def cast(value, kind: pa.DataType):
 
 
 def row_of(clip: dict) -> dict:
+    # (`site` is what a Radio2Text before instances called the recorder a clip came from.)
+    clip = {**clip, "instance": clip.get("instance", clip.get("site"))}
     row = {name: cast(clip.get(name), kind) for name, kind in PLAIN}
     for group, fields in NESTED.items():
         for name, kind in fields:

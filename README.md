@@ -108,7 +108,7 @@ A column compared with a value, joined by `and`, `or`, `not` and parentheses.
 | `signal`, `noise`, `snr`, `clean_voice_pct`, `error_count`, `frames`, `bad_frames`, `loudness_leveled` | Quality, as the recorder measured it. Null where it didn't |
 | `speakers` | Who talks when: `[{unit, tag, pos}]`, `pos` in seconds |
 | `system_…`, `talkgroup_…` | Where it was heard: `system_state`, `system_county` (FIPS), `system_name`, `talkgroup_domain`, `talkgroup_description`… |
-| `site`, `sha256`, `audio_format`, `has_frames` | The recorder it came from, and its audio file |
+| `instance`, `sha256`, `audio_format`, `has_frames` | The recorder it came from, and its audio file |
 | `shard`, `audio_member`, `frames_member` | Where the audio is: a tar file, and the names in it |
 | `audio_path`, `frames_path` | Only in `manifest.jsonl`: the files, from its folder |
 
