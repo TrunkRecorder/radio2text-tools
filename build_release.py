@@ -249,7 +249,12 @@ TOKEN = pa.struct([
     ("unsure", pa.bool_()), ("gap", pa.bool_()), ("frag", pa.bool_()),
     ("t0", pa.float64()), ("t1", pa.float64()), ("b", pa.int32()), ("n", pa.int32()), ("j", pa.bool_()),
 ])  # fmt: skip
-SPEAKER = pa.struct([("unit", pa.int64()), ("tag", pa.string()), ("pos", pa.float64())])
+SPEAKER = pa.struct([("unit", pa.int64()), ("tag", pa.string()), ("pos", pa.float64()), ("at", pa.int64()), ("emergency", pa.bool_())])
+TONE = pa.struct([("type", pa.string()), ("value", pa.string()), ("pos", pa.float64()), ("len", pa.float64()), ("unit", pa.int64())])
+TONE_PATTERN = pa.struct([
+    ("pattern", pa.string()), ("tones", pa.list_(pa.float64())), ("lengths", pa.list_(pa.float64())), ("digits", pa.string()),
+    ("format", pa.string()), ("pos", pa.float64()), ("len", pa.float64()), ("unit", pa.int64()),
+])  # fmt: skip
 
 # The columns whose names are the site's own.
 PLAIN = [
@@ -259,7 +264,10 @@ PLAIN = [
     ("labels", pa.int32()), ("agreement", pa.string()), ("settled_at", pa.int64()),
     ("started_at", pa.int64()), ("freq_hz", pa.int64()), ("audio_type", pa.string()), ("voice_mode", pa.string()),
     ("signal", pa.float64()), ("noise", pa.float64()), ("snr", pa.float64()), ("clean_voice_pct", pa.float64()),
-    ("error_count", pa.int64()), ("frames", pa.int64()), ("bad_frames", pa.int64()), ("loudness_leveled", pa.bool_()),
+    ("error_count", pa.int64()), ("frames", pa.int64()), ("bad_frames", pa.int64()), ("lost_frames", pa.int64()), ("loudness_leveled", pa.bool_()),
+    ("recorder_version", pa.string()), ("plugin_version", pa.string()), ("vocoder", pa.string()),
+    ("heard_from", pa.string()), ("freq_error_hz", pa.int64()), ("emergency", pa.bool_()), ("stopped_at", pa.int64()), ("end_reason", pa.string()),
+    ("patched_talkgroups", pa.list_(pa.int64())), ("tones", pa.list_(TONE)), ("tone_patterns", pa.list_(TONE_PATTERN)),
     ("instance", pa.string()), ("sha256", pa.string()), ("audio_format", pa.string()), ("has_frames", pa.bool_()),
 ]  # fmt: skip
 # {"system": {"id": …}} becomes system_id, and so on.

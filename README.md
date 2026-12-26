@@ -106,7 +106,12 @@ A column compared with a value, joined by `and`, `or`, `not` and parentheses.
 | `duration`, `started_at`, `settled_at` | Seconds; milliseconds since 1970 (UTC) |
 | `audio_type`, `voice_mode`, `freq_hz` | `analog` or `digital`, and which kind |
 | `signal`, `noise`, `snr`, `clean_voice_pct`, `error_count`, `frames`, `bad_frames`, `loudness_leveled` | Quality, as the recorder measured it. Null where it didn't |
-| `speakers` | Who talks when: `[{unit, tag, pos}]`, `pos` in seconds |
+| `lost_frames` | Voice frames sent that never arrived, so aren't in the audio. Null where the recorder couldn't tell |
+| `recorder_version`, `plugin_version`, `vocoder` | What made the clip, and its audio from the voice frames (`fixed`, `enhanced` or `mbelib`) |
+| `heard_from`, `freq_error_hz` | The system's site it was heard from, and how far off its channel the voice came in |
+| `emergency`, `stopped_at`, `end_reason`, `patched_talkgroups` | How the call went: `stopped_at` in milliseconds since 1970, and every talkgroup it was patched with |
+| `tones`, `tone_patterns` | Tones heard in it, `[{type, value, pos, len, unit}]`, and the pages and alerts they make up, `[{pattern, tones, lengths, digits, format, pos, len, unit}]` |
+| `speakers` | Who talks when: `[{unit, tag, pos, at, emergency}]`, `pos` in seconds, `at` in milliseconds since 1970 |
 | `system_…`, `talkgroup_…` | Where it was heard: `system_state`, `system_county` (FIPS), `system_name`, `talkgroup_domain`, `talkgroup_description`… |
 | `instance`, `sha256`, `audio_format`, `has_frames` | The recorder it came from, and its audio file |
 | `shard`, `audio_member`, `frames_member` | Where the audio is: a tar file, and the names in it |

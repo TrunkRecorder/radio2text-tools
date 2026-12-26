@@ -36,7 +36,7 @@ def test_a_release_end_to_end(site, builder, tmp_path):
     assert (rows[0]["shard"], rows[0]["audio_member"], rows[0]["frames_member"]) == ("shards/audio-000001-b1.tar", "clip_0000000001.wav", "clip_0000000001.frames.jsonl.gz")
     assert (rows[0]["system_state"], rows[0]["talkgroup_domain"], rows[1]["frames_member"]) == ("VA", "fire", None)
     assert rows[0]["tokens"][1]["w"] == "14" and rows[0]["tokens"][2]["unsure"] is True and rows[0]["tokens"][0]["w"] is None
-    assert rows[0]["speakers"] == [{"unit": 7, "tag": "E7", "pos": 0.0}]
+    assert rows[0]["speakers"] == [{"unit": 7, "tag": "E7", "pos": 0.0, "at": None, "emergency": True}]
 
     assert site.releases["2026.W52"]["slices"] == about["slices"] and site.releases["2026.W52"]["rules_version"] == 3
     assert json.loads(site.files["releases/2026.W52/release.json"]) == about
