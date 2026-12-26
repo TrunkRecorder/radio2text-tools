@@ -317,3 +317,10 @@ def test_the_command(site, monkeypatch, capsys):
     assert b.main(["--url", site.url, "--release", "latest"]) == 1
     assert b.main(["--url", site.url]) == 0 and list(site.releases) == [b.this_week()]
     assert b.this_week(datetime(2027, 1, 2, tzinfo=timezone.utc)) == "2026.W53"
+
+
+def test_a_shard_is_registered_with_the_clips_whose_frames_it_holds(site, builder):
+    """The site goes by this to say which clips have frames, so it has to match what was packed."""
+    plain, framed = site.add(1), site.add(2, frames=True)
+    b.build(builder, "2026.W52")
+    assert site.framed == {framed["id"]} and plain["id"] not in site.framed

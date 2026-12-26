@@ -213,7 +213,10 @@ def pack(site: Site, clips: list[dict], limit: int, upload: bool, build_id: str,
         ids = [c["id"] for c, _ in batch]
         if upload:
             site.put(key, data)
-        if upload and site.ask("POST", "/build/shards", json={"key": key, "bytes": len(data), "clips": ids}).json().get("withheld"):
+        # Which clips' frames are in it: the site goes by this, not by whether it has frames for a clip now, since
+        # frames can reach it after the clip was read here.
+        framed = [c["id"] for c, files in batch if len(files) > 1]
+        if upload and site.ask("POST", "/build/shards", json={"key": key, "bytes": len(data), "clips": ids, "frames": framed}).json().get("withheld"):
             log(f"  {key}: withheld by the site, because a clip in it was taken out meanwhile")
             withheld = True
         else:

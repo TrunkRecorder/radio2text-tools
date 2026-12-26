@@ -41,6 +41,7 @@ class FakeSite:
         self.releases: dict[str, dict] = {}
         self.removed: list[dict] = []
         self.withheld: set[str] = set()
+        self.framed: set[str] = set()
         self.withdrawn: set[str] = set()
         self.asked: list[tuple[str, str]] = []
         self.ranges: list[str | None] = []
@@ -163,6 +164,9 @@ class FakeSite:
             return 200, {"shards": [{"key": k, **s, "withheld": k in self.withheld} for k, s in sorted(self.shards.items())]}, {}
         v = json.loads(body)
         if path == "/build/shards":
+            if not isinstance(v.get("frames"), list) or not set(v["frames"]) <= set(v["clips"]):
+                return 400, {"error": "frames: the clips in it whose frames were packed"}, {}
+            self.framed.update(v["frames"])
             new = {"clips": len(v["clips"]), "bytes": v["bytes"]}
             if self.shards.setdefault(v["key"], new) != new:
                 return 409, {"error": "that shard is registered already, with other contents"}, {}
